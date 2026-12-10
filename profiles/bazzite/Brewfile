@@ -1,0 +1,27 @@
+# ==============================================================================
+# Brewfile - Homebrew CLI packages for riced-linux (Bazzite profile)
+# ==============================================================================
+
+# Shell & Prompt
+brew "starship"
+brew "fzf"
+brew "zoxide"
+
+# Modern CLI Utilities
+brew "eza"
+brew "bat"
+brew "btop"
+brew "ripgrep"
+brew "fd"
+brew "jq"
+brew "tmux"
+brew "tree"
+brew "htop"
+brew "stow"
+
+# Developer Toolchains & Sync
+brew "gh"
+brew "uv"
+brew "go"
+brew "node"
+brew "rclone"

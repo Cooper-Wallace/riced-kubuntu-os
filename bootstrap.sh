@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# bootstrap.sh - Master Orchestrator for riced-kubuntu-os (RKO)
+# bootstrap.sh - Master Orchestrator for riced-linux
 # ==============================================================================
 set -euo pipefail
 
@@ -11,26 +11,47 @@ source "${SCRIPT_DIR}/scripts/lib/common.sh"
 DRY_RUN=false
 VERBOSE=false
 TARGET_STAGE=""
+PROFILE=""
 
 print_usage() {
     echo -e "${BOLD}Usage:${NC} ./bootstrap.sh [OPTIONS]"
     echo ""
     echo "Options:"
-    echo "  -n, --dry-run        Simulate execution without modifying the host"
-    echo "  -v, --verbose        Stream full command outputs live (instead of suppressing to log)"
-    echo "  -s, --stage <00-04>  Run only a specific stage (e.g. 01, 03)"
-    echo "  -h, --help           Show this help message"
+    echo "  -p, --profile <kubuntu|bazzite>  Target distro profile (auto-detected if omitted)"
+    echo "  -n, --dry-run                    Simulate execution without modifying the host"
+    echo "  -v, --verbose                    Stream full command outputs live (instead of suppressing to log)"
+    echo "  -s, --stage <ID>                 Run only a specific stage (e.g. 01, 03)"
+    echo "  -h, --help                       Show this help message"
     echo ""
-    echo "Available Stages:"
+    echo "Kubuntu Profile Stages:"
     echo "  00 : Configure repositories & PPAs (scripts/00-repositories.sh)"
     echo "  01 : Install base APT packages (scripts/01-apt-core.sh)"
     echo "  02 : Install Flatpaks & Snaps (scripts/02-snaps-flatpaks.sh)"
     echo "  03 : Deploy dotfiles (scripts/03-dotfiles.sh)"
     echo "  04 : Apply KDE Plasma 6 configurations (scripts/04-plasma-theming.sh)"
+    echo ""
+    echo "Bazzite Profile Stages:"
+    echo "  01 : Install CLI packages via Brewfile (profiles/bazzite/scripts/01-brew-packages.sh)"
+    echo "  02 : Install Flathub Flatpaks (profiles/bazzite/scripts/02-flatpaks.sh)"
+    echo "  03 : Deploy dotfiles (scripts/03-dotfiles.sh)"
+    echo "  04 : Apply KDE Plasma 6 configurations (scripts/04-plasma-theming.sh)"
+    echo "  05 : Check developer ecosystem tools (profiles/bazzite/scripts/05-dev-ecosystem.sh)"
 }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        -p|--profile)
+            if [[ $# -lt 2 ]]; then
+                log_error "Option $1 requires a profile argument (<kubuntu|bazzite>)."
+                exit 1
+            fi
+            PROFILE="$2"
+            shift 2
+            ;;
+        --profile=*)
+            PROFILE="${1#*=}"
+            shift
+            ;;
         -n|--dry-run)
             DRY_RUN=true
             shift
@@ -40,8 +61,16 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         -s|--stage)
+            if [[ $# -lt 2 ]]; then
+                log_error "Option $1 requires a stage ID argument."
+                exit 1
+            fi
             TARGET_STAGE="$2"
             shift 2
+            ;;
+        --stage=*)
+            TARGET_STAGE="${1#*=}"
+            shift
             ;;
         -h|--help)
             print_usage
@@ -55,7 +84,56 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-export DRY_RUN VERBOSE
+if [[ -z "${PROFILE}" ]]; then
+    PROFILE="$(detect_distro_profile)"
+fi
+
+case "${PROFILE}" in
+    kubuntu|bazzite)
+        ;;
+    *)
+        log_error "Invalid or unsupported distro profile: '${PROFILE}'. Expected 'kubuntu' or 'bazzite' (pass --profile <kubuntu|bazzite>)."
+        exit 1
+        ;;
+esac
+
+export DRY_RUN VERBOSE PROFILE
+
+if [[ "${PROFILE}" == "kubuntu" ]]; then
+    STAGES=(
+        "00:Software Repositories & PPAs:${SCRIPT_DIR}/scripts/00-repositories.sh"
+        "01:Core APT Packages & Tools:${SCRIPT_DIR}/scripts/01-apt-core.sh"
+        "02:Flatpak & Snap Applications:${SCRIPT_DIR}/scripts/02-snaps-flatpaks.sh"
+        "03:Dotfiles, Shell & Font Stack:${SCRIPT_DIR}/scripts/03-dotfiles.sh"
+        "04:KDE Plasma 6 Theming & Shortcuts:${SCRIPT_DIR}/scripts/04-plasma-theming.sh"
+    )
+    MAX_STAGE="04"
+else
+    STAGES=(
+        "01:Homebrew CLI Toolchain:${SCRIPT_DIR}/profiles/bazzite/scripts/01-brew-packages.sh"
+        "02:Flathub Flatpak Applications:${SCRIPT_DIR}/profiles/bazzite/scripts/02-flatpaks.sh"
+        "03:Dotfiles, Shell & Font Stack:${SCRIPT_DIR}/scripts/03-dotfiles.sh"
+        "04:KDE Plasma 6 Theming & Shortcuts:${SCRIPT_DIR}/scripts/04-plasma-theming.sh"
+        "05:Developer Ecosystem Verification:${SCRIPT_DIR}/profiles/bazzite/scripts/05-dev-ecosystem.sh"
+    )
+    MAX_STAGE="05"
+fi
+
+if [[ -n "${TARGET_STAGE}" ]]; then
+    stage_matched=false
+    for item in "${STAGES[@]}"; do
+        stage_id="${item%%:*}"
+        if [[ "${TARGET_STAGE}" == "${stage_id}" ]]; then
+            stage_matched=true
+            break
+        fi
+    done
+    if [[ "${stage_matched}" == "false" ]]; then
+        log_error "Stage '${TARGET_STAGE}' is not valid for profile '${PROFILE}'."
+        print_usage
+        exit 1
+    fi
+fi
 
 # Configure central log destination
 LOG_DIR="${SCRIPT_DIR}/logs"
@@ -79,10 +157,12 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-# Pre-flight sudo authentication for privileged stages
+# Pre-flight sudo authentication for privileged Kubuntu stages only (never on Bazzite)
 needs_sudo=false
-if [[ -z "${TARGET_STAGE}" ]] || [[ "${TARGET_STAGE}" =~ ^(00|01|02)$ ]]; then
-    needs_sudo=true
+if [[ "${PROFILE}" == "kubuntu" ]]; then
+    if [[ -z "${TARGET_STAGE}" ]] || [[ "${TARGET_STAGE}" =~ ^(00|01|02)$ ]]; then
+        needs_sudo=true
+    fi
 fi
 
 if [[ "${DRY_RUN}" == "false" && "${needs_sudo}" == "true" ]]; then
@@ -94,37 +174,27 @@ if [[ "${DRY_RUN}" == "false" && "${needs_sudo}" == "true" ]]; then
 fi
 
 echo -e "${BOLD}${BLUE}=====================================================${NC}"
-echo -e "${BOLD}${BLUE}   riced-kubuntu-os (RKO) Bootstrap Provisioner      ${NC}"
+echo -e "${BOLD}${BLUE}   riced-linux Bootstrap Provisioner                 ${NC}"
 echo -e "${BOLD}${BLUE}=====================================================${NC}"
-
+echo -e "  ${CYAN}PROFILE:${NC} ${PROFILE}"
 if [[ "${DRY_RUN}" == "true" ]]; then
-    echo -e "  ${YELLOW}MODE:${NC} Dry-Run (simulating execution)"
+    echo -e "  ${YELLOW}MODE:${NC}    Dry-Run (simulating execution)"
 else
-    echo -e "  ${GREEN}MODE:${NC} Live Installation"
+    echo -e "  ${GREEN}MODE:${NC}    Live Installation"
 fi
 echo -e "  ${DIM}Log File:   ${LOG_FILE}${NC}"
 echo -e "  ${DIM}Stream Log: tail -f logs/latest.log${NC}"
 echo -e "${BOLD}${BLUE}=====================================================${NC}"
 
-STAGES=(
-    "00:Software Repositories & PPAs:${SCRIPT_DIR}/scripts/00-repositories.sh"
-    "01:Core APT Packages & Tools:${SCRIPT_DIR}/scripts/01-apt-core.sh"
-    "02:Flatpak & Snap Applications:${SCRIPT_DIR}/scripts/02-snaps-flatpaks.sh"
-    "03:Dotfiles, Shell & Font Stack:${SCRIPT_DIR}/scripts/03-dotfiles.sh"
-    "04:KDE Plasma 6 Theming & Shortcuts:${SCRIPT_DIR}/scripts/04-plasma-theming.sh"
-)
-
 for item in "${STAGES[@]}"; do
-    stage_id="$(echo "$item" | cut -d: -f1)"
-    stage_name="$(echo "$item" | cut -d: -f2)"
-    script_path="$(echo "$item" | cut -d: -f3)"
+    IFS=':' read -r stage_id stage_name script_path <<< "${item}"
 
     if [[ -n "${TARGET_STAGE}" && "${TARGET_STAGE}" != "${stage_id}" ]]; then
         continue
     fi
 
-    echo -e "\n${BOLD}${BLUE}[${stage_id}/04] ${stage_name}${NC}"
-    extra_args=()
+    echo -e "\n${BOLD}${BLUE}[${stage_id}/${MAX_STAGE}] ${stage_name}${NC}"
+    extra_args=("--profile" "${PROFILE}")
     [[ "${DRY_RUN}" == "true" ]] && extra_args+=("--dry-run")
     [[ "${VERBOSE}" == "true" ]] && extra_args+=("--verbose")
 
@@ -132,7 +202,7 @@ for item in "${STAGES[@]}"; do
 done
 
 echo -e "\n${BOLD}${GREEN}=====================================================${NC}"
-echo -e "${BOLD}${GREEN}   ✔ RKO Provisioning Finished Successfully!        ${NC}"
+echo -e "${BOLD}${GREEN}   ✔ riced-linux Provisioning Finished Successfully! ${NC}"
 echo -e "${BOLD}${GREEN}=====================================================${NC}"
 if [[ "${DRY_RUN}" == "false" ]]; then
     echo -e "Detailed logs saved to: ${LOG_FILE}"

@@ -5,14 +5,54 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 source "${SCRIPT_DIR}/lib/common.sh"
 
+PROFILE="${PROFILE:-kubuntu}"
 DRY_RUN=false
 VERBOSE=false
-for arg in "$@"; do
-    [[ "$arg" == "--dry-run" || "$arg" == "-n" ]] && DRY_RUN=true
-    [[ "$arg" == "--verbose" || "$arg" == "-v" ]] && VERBOSE=true
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --profile)
+            if [[ $# -lt 2 ]]; then
+                log_error "--profile requires a value (kubuntu|bazzite)"
+                exit 1
+            fi
+            PROFILE="$2"
+            shift 2
+            ;;
+        --profile=*)
+            PROFILE="${1#*=}"
+            shift
+            ;;
+        --dry-run|-n)
+            DRY_RUN=true
+            shift
+            ;;
+        --verbose|-v)
+            VERBOSE=true
+            shift
+            ;;
+        --help|-h)
+            echo "Usage: $(basename "$0") [--profile <kubuntu|bazzite>] [--dry-run|-n] [--verbose|-v]"
+            exit 0
+            ;;
+        *)
+            log_error "Unknown option: $1"
+            exit 1
+            ;;
+    esac
 done
 
-log_info "Stage 03: Deploying dotfiles..."
+case "${PROFILE}" in
+    kubuntu|bazzite) ;;
+    *)
+        log_error "Unsupported profile '${PROFILE}'. Expected 'kubuntu' or 'bazzite'."
+        exit 1
+        ;;
+esac
+
+export PROFILE DRY_RUN VERBOSE
+
+log_info "Stage 03: Deploying dotfiles (profile: ${PROFILE})..."
 DOTFILES_DIR="${REPO_ROOT}/dotfiles"
 
 # 1. Deploy bash aliases, readline, and tmux configs to $HOME
@@ -20,6 +60,13 @@ deploy_home_configs() {
     [[ -f "${DOTFILES_DIR}/bash/.bash_aliases" ]] && ln -sf "${DOTFILES_DIR}/bash/.bash_aliases" "${HOME}/.bash_aliases"
     [[ -f "${DOTFILES_DIR}/readline/.inputrc" ]] && ln -sf "${DOTFILES_DIR}/readline/.inputrc" "${HOME}/.inputrc"
     [[ -f "${DOTFILES_DIR}/tmux/.tmux.conf" ]] && ln -sf "${DOTFILES_DIR}/tmux/.tmux.conf" "${HOME}/.tmux.conf"
+
+    if [[ "${PROFILE}" == "bazzite" || -d "${HOME}/.bashrc.d" ]]; then
+        if [[ -f "${DOTFILES_DIR}/bash/.bash_aliases" ]]; then
+            mkdir -p "${HOME}/.bashrc.d"
+            ln -sf "${DOTFILES_DIR}/bash/.bash_aliases" "${HOME}/.bashrc.d/90-riced-linux-aliases.sh"
+        fi
+    fi
 }
 export -f deploy_home_configs
 export DOTFILES_DIR
@@ -32,6 +79,9 @@ deploy_xdg_configs() {
             [[ -e "$item" ]] || continue
             base="$(basename "$item")"
             [[ "$base" == "systemd" ]] && continue
+            if [[ "${PROFILE}" == "bazzite" && ( "$base" == "gtk-3.0" || "$base" == "gtk-4.0" ) ]]; then
+                continue
+            fi
             target="${XDG_CONFIG_HOME:-$HOME/.config}/${base}"
             if [[ -d "$item" ]]; then
                 mkdir -p "$target"
@@ -49,25 +99,48 @@ deploy_xdg_configs() {
     fi
 }
 export -f deploy_xdg_configs
-spin_task "Deploying XDG config files (Fastfetch, Fontconfig, GTK dark themes, Dolphin, KRunner)" bash -c deploy_xdg_configs
+spin_task "Deploying XDG config files (Fastfetch, Fontconfig, Dolphin, KRunner, Starship)" bash -c deploy_xdg_configs
 
 # 3. Deploy systemd user services (e.g. Google Drive auto-mount)
 deploy_systemd_user_services() {
     local systemd_src="${DOTFILES_DIR}/config/systemd/user"
     local systemd_dest="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
-    if [[ -d "${systemd_src}" ]]; then
+    [[ -d "${systemd_src}" ]] || return 0
+
+    if [[ "${PROFILE}" == "bazzite" ]]; then
+        if [[ ! -f "${HOME}/.config/rclone/rclone.conf" ]]; then
+            echo "Skipping rclone-gdrive.service on bazzite (${HOME}/.config/rclone/rclone.conf not found)."
+            return 0
+        fi
         mkdir -p "${systemd_dest}"
         for sfile in "${systemd_src}"/*; do
-            [[ -e "$sfile" ]] || continue
-            [[ -f "$sfile" ]] || continue
+            [[ -e "$sfile" && -f "$sfile" ]] || continue
             ln -sf "$sfile" "${systemd_dest}/$(basename "$sfile")"
         done
+        if [[ ! -x /usr/bin/rclone && -x /home/linuxbrew/.linuxbrew/bin/rclone ]]; then
+            echo "Note: rclone detected in Homebrew (/home/linuxbrew/.linuxbrew/bin/rclone); rclone-gdrive.service references /usr/bin/rclone."
+        fi
         if command -v systemctl >/dev/null 2>&1; then
             systemctl --user daemon-reload || true
-            systemctl --user enable rclone-gdrive.service || true
-            if [[ -f "${HOME}/.config/rclone/rclone.conf" ]]; then
+            if [[ -x /usr/bin/rclone ]]; then
+                systemctl --user enable rclone-gdrive.service || true
                 systemctl --user start rclone-gdrive.service || true
             fi
+        fi
+        return 0
+    fi
+
+    mkdir -p "${systemd_dest}"
+    for sfile in "${systemd_src}"/*; do
+        [[ -e "$sfile" ]] || continue
+        [[ -f "$sfile" ]] || continue
+        ln -sf "$sfile" "${systemd_dest}/$(basename "$sfile")"
+    done
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl --user daemon-reload || true
+        systemctl --user enable rclone-gdrive.service || true
+        if [[ -f "${HOME}/.config/rclone/rclone.conf" ]]; then
+            systemctl --user start rclone-gdrive.service || true
         fi
     fi
 }
@@ -81,7 +154,12 @@ deploy_konsole_configs() {
         mkdir -p "${konsole_data_dir}"
         for kfile in "${DOTFILES_DIR}/konsole"/*; do
             [[ -e "$kfile" ]] || continue
-            ln -sf "$kfile" "${konsole_data_dir}/$(basename "$kfile")"
+            local kbase
+            kbase="$(basename "$kfile")"
+            if [[ "${PROFILE}" == "bazzite" && "${kbase}" == "kubuntu.profile" ]]; then
+                continue
+            fi
+            ln -sf "$kfile" "${konsole_data_dir}/${kbase}"
         done
         if command -v kwriteconfig6 >/dev/null 2>&1; then
             kwriteconfig6 --file konsolerc --group "Desktop Entry" --key "DefaultProfile" "RKO.profile"
@@ -156,7 +234,8 @@ deploy_user_avatar() {
 
     # If source obtained, resize & convert to 512x512 PNG at dotfiles/face/face.png
     if [[ -n "${source_img}" && -f "${source_img}" ]]; then
-        python3 -c "
+        if command -v python3 >/dev/null 2>&1; then
+            python3 -c "
 import sys
 try:
     from PIL import Image
@@ -167,6 +246,7 @@ try:
 except Exception:
     sys.exit(0)
 " 2>/dev/null || true
+        fi
         rm -f "${tmp_avatar}"
     fi
 

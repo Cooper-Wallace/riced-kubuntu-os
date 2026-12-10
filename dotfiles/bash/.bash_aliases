@@ -1,4 +1,10 @@
 # --- RKO Custom Aliases ---
+
+# Ensure Homebrew (Bazzite / Linuxbrew) is on PATH before checking CLI tools
+if [[ -x /home/linuxbrew/.linuxbrew/bin/brew ]] && ! command -v brew >/dev/null 2>&1; then
+    eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+fi
+
 if command -v eza >/dev/null 2>&1; then
     alias ls='eza --icons=auto'
     alias ll='eza -lh --icons=auto --git'
@@ -29,7 +35,11 @@ alias gp='git pull'
 alias gd='git diff'
 
 # System convenience
-alias update-all='sudo apt update && sudo apt upgrade -y'
+if command -v ujust >/dev/null 2>&1; then
+    alias update-all='ujust update'
+elif command -v apt >/dev/null 2>&1; then
+    alias update-all='sudo apt update && sudo apt upgrade -y'
+fi
 
 # --- Smart Navigation & Fuzzy Finding ---
 if command -v zoxide >/dev/null 2>&1; then

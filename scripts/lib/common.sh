@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# common.sh - Shared utility functions for RKO provisioning scripts
+# common.sh - Shared utility functions for riced-linux provisioning scripts
 # ==============================================================================
 
 # Formatting and Colors
@@ -47,6 +47,55 @@ log_dry() {
 
 check_cmd() {
     command -v "$1" >/dev/null 2>&1
+}
+
+# Detect distribution profile from os-release without sourcing it
+detect_distro_profile() {
+    local os_release="${RICED_OS_RELEASE:-/etc/os-release}"
+    if [[ ! -r "${os_release}" ]]; then
+        echo "unknown"
+        return 0
+    fi
+
+    local id="" id_like="" variant_id="" name=""
+    local line key val
+    while IFS= read -r line || [[ -n "${line}" ]]; do
+        [[ -z "${line}" || "${line}" == \#* ]] && continue
+        [[ "${line}" == *=* ]] || continue
+        key="${line%%=*}"
+        val="${line#*=}"
+        val="${val#\"}"
+        val="${val%\"}"
+        val="${val#\'}"
+        val="${val%\'}"
+        val="${val,,}"
+        case "${key}" in
+            ID) id="${val}" ;;
+            ID_LIKE) id_like="${val}" ;;
+            VARIANT_ID) variant_id="${val}" ;;
+            NAME) name="${val}" ;;
+        esac
+    done < "${os_release}"
+
+    if [[ "${id}" == "bazzite" || "${variant_id}" == *bazzite* || "${name}" == *bazzite* ]]; then
+        echo "bazzite"
+    elif [[ "${id}" == "ubuntu" || "${id}" == "kubuntu" || "${id_like}" == *ubuntu* || "${id_like}" == *debian* ]]; then
+        echo "kubuntu"
+    else
+        echo "unknown"
+    fi
+}
+
+# Resolve available Qt DBus CLI binary (qdbus6, qdbus-qt6, qdbus, or empty)
+resolve_qdbus() {
+    local candidate
+    for candidate in qdbus6 qdbus-qt6 qdbus; do
+        if check_cmd "${candidate}"; then
+            echo "${candidate}"
+            return 0
+        fi
+    done
+    echo ""
 }
 
 # Run a task with an interactive spinner, suppressing verbose output to $LOG_FILE
