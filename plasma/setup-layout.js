@@ -17,7 +17,7 @@ topBar.height = 32;
 
 var kickoff = topBar.addWidget("org.kde.plasma.kickoff");
 kickoff.currentConfigGroup = ["General"];
-kickoff.writeConfig("icon", "start-here-kubuntu");
+kickoff.writeConfig("icon", "start-here-kde-symbolic");
 kickoff.writeConfig("favoritesPortedToKAstats", "true");
 
 var pager = topBar.addWidget("org.kde.plasma.pager");
@@ -45,6 +45,8 @@ var dock = new Panel();
 dock.location = "bottom";
 dock.height = 50;
 dock.alignment = "center";
+dock.floating = true;
+dock.hiding = "dodgewindows";
 
 var dockTasks = dock.addWidget("org.kde.plasma.icontasks");
 dockTasks.currentConfigGroup = ["General"];
@@ -52,9 +54,8 @@ var launchers = [
     "applications:systemsettings.desktop",
     "applications:org.kde.konsole.desktop",
     "applications:org.kde.dolphin.desktop",
-    "applications:chromium_chromium.desktop",
-    "applications:code.desktop",
-    "applications:md.obsidian.Obsidian.desktop"
+    "applications:md.obsidian.Obsidian.desktop",
+    "applications:com.discordapp.Discord.desktop"
 ];
 dockTasks.writeConfig("launchers", launchers.join(","));
 
